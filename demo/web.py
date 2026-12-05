@@ -1,7 +1,10 @@
 import argparse
 import json
+import os
 import signal
+import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from http import HTTPStatus
@@ -9,10 +12,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Condition, Lock
 from time import perf_counter
+from urllib.parse import urlparse
+import urllib.error
+import urllib.request
 
 import numpy as np
-
-from pandora_qwen3_embedding_0_6b import EmbeddingModel
+from openai import APIError, BadRequestError, OpenAI
 
 from .documents import DOCUMENTS
 
@@ -24,6 +29,7 @@ _ASSETS = {
     "/static/logo.png": ("logo.png", "image/png"),
     "/static/pandora-mark.svg": ("pandora-mark.svg", "image/svg+xml"),
 }
+_DEFAULT_API_BASE = "http://127.0.0.1:7861/v1"
 _WARMUP_QUERY = "如何取消推理？"
 _MAX_TEXT_BYTES = 128 * 1024
 _MAX_JSON_BYTES = 12 * _MAX_TEXT_BYTES + 1024
@@ -61,29 +67,118 @@ def _chip():
     return machine.partition("_")[0] or "Unknown chip"
 
 
+def _origin(api_base):
+    parsed = urlparse(api_base)
+    return f"{parsed.scheme}://{parsed.netloc}", parsed
+
+
+def _health_ok(origin):
+    try:
+        with urllib.request.urlopen(f"{origin}/health", timeout=2) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data.get("status") == "ok"
+    except (OSError, ValueError, urllib.error.URLError):
+        return False
+    return False
+
+
+def _model_capabilities(api_base, api_key):
+    url = api_base.rstrip("/") + "/edge_extension/model"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+    return info["id"], info["capabilities"]
+
+
+@contextmanager
+def _ensure_api_server(api_base, model_dir, timeout=120.0):
+    """Reuse an already-running OpenAI API server, or start local openai/serve.py and stop it on exit."""
+    origin, parsed = _origin(api_base)
+    started = perf_counter()
+    if _health_ok(origin):
+        yield perf_counter() - started
+        return
+
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise RuntimeError(f"OpenAI API server at {api_base} is not reachable.")
+
+    serve_py = Path(__file__).resolve().parents[1] / "openai" / "serve.py"
+    port = parsed.port or 7861
+    cmd = [
+        sys.executable, str(serve_py),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--model-dir", str(model_dir),
+    ]
+    proc = subprocess.Popen(cmd)
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Local OpenAI API server exited early with code {proc.returncode}.")
+            if _health_ok(origin):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"Timed out waiting for OpenAI API server at {origin}/health.")
+        yield perf_counter() - started
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
 class Demo:
-    def __init__(self, model, load_s):
-        self.model = model
+    def __init__(self, client, model_id, capabilities, load_s):
+        self.client = client
+        self.model_id = model_id
+        self.capabilities = capabilities
         self.lock = Lock()
         self.chip = _chip()
         self.load_s = load_s
 
         # Match the acceptance probe's first query before indexing or serving requests.
         started = perf_counter()
-        model.encode(_WARMUP_QUERY, prompt_name="query")
-        self.first_encode_ms = (perf_counter() - started) * 1000
+        self._encode(_WARMUP_QUERY, prompt_name="query")
+        self.first_encode_ms = (perf_counter() - started) * 1000.0
 
         started = perf_counter()
         self.documents = tuple({"title": title, "text": text} for title, text in DOCUMENTS)
-        self.vectors = model.encode([document["text"] for document in self.documents])
+        self.vectors, _ = self._encode([document["text"] for document in self.documents])
         self.index_s = perf_counter() - started
 
     def _encode(self, texts, *, prompt_name=None):
+        single = isinstance(texts, str)
+        extra_body = {"timings": True}
+        if prompt_name is not None:
+            extra_body["prompt_name"] = prompt_name
         started = perf_counter()
-        vectors = self.model.encode(texts, prompt_name=prompt_name)
-        elapsed = perf_counter() - started
-        token_count = self.model._count_input_tokens(texts, prompt_name=prompt_name)
-        return vectors, {"encode_ms": elapsed * 1000, "input_tokens": token_count}
+        try:
+            resp = self.client.embeddings.create(
+                model=self.model_id,
+                input=texts,
+                extra_body=extra_body,
+            )
+        except BadRequestError as error:
+            msg = getattr(error, "message", None) or str(error)
+            raise ValueError(msg) from error
+        except APIError as error:
+            raise RuntimeError(str(error)) from error
+        elapsed_ms = (perf_counter() - started) * 1000.0
+        timings = getattr(resp, "timings", None) or {}
+        encode_ms = timings.get("encode_ms") if isinstance(timings, dict) else None
+        token_count = resp.usage.prompt_tokens if resp.usage else 0
+        arr = np.asarray([row.embedding for row in resp.data], dtype=np.float32)
+        vectors = arr[0] if single else arr
+        return vectors, {
+            "encode_ms": float(encode_ms) if encode_ms is not None else elapsed_ms,
+            "input_tokens": int(token_count),
+        }
 
     def _index_stats(self):
         count = len(self.documents)
@@ -93,10 +188,11 @@ class Demo:
         }
 
     def library(self):
+        dim = self.capabilities.get("dimensions") or self.capabilities.get("embedding_dim")
         return {
             "chip": self.chip, "load_s": self.load_s, "first_encode_ms": self.first_encode_ms,
-            "embedding_dim": self.model.capabilities["embedding_dim"],
-            "max_input_tokens": self.model.capabilities["max_input_tokens"],
+            "embedding_dim": dim,
+            "max_input_tokens": self.capabilities["max_input_tokens"],
             "documents": self.documents, "index": self._index_stats(),
         }
 
@@ -245,22 +341,26 @@ def _interrupt(_signum, _frame):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the Qwen3 Embedding Web Demo.")
+    parser = argparse.ArgumentParser(description="Run the Qwen3 Embedding Web Demo (via OpenAI API).")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
+    parser.add_argument("--api-base", default=os.environ.get("OPENAI_BASE_URL", _DEFAULT_API_BASE),
+                        help=f"OpenAI API base URL (default: {_DEFAULT_API_BASE})")
+    parser.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY", "local"))
+    parser.add_argument("--model-id", help="model id to request (default: the one the API server reports)")
     args = parser.parse_args()
 
     with ExitStack() as stack:
-        started = perf_counter()
-        model = EmbeddingModel.from_pretrained(args.model_dir)
-        load_s = perf_counter() - started
-        stack.enter_context(model)
-        demo = Demo(model, load_s)
+        load_s = stack.enter_context(_ensure_api_server(args.api_base, args.model_dir))
+        served_id, capabilities = _model_capabilities(args.api_base, args.api_key)
+        client = OpenAI(base_url=args.api_base, api_key=args.api_key)
+        demo = Demo(client, args.model_id or served_id, capabilities, load_s)
         handler = partial(SearchHandler, demo=demo)
         server = stack.enter_context(SearchServer((args.host, args.port), handler))
         previous = signal.signal(signal.SIGTERM, _interrupt)
-        print(f"Embedding demo is listening at http://{args.host}:{server.server_port}/", flush=True)
+        print(f"Embedding demo is listening at http://{args.host}:{server.server_port}/ (API: {args.api_base})",
+              flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

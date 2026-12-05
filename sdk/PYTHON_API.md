@@ -20,8 +20,9 @@ print(scores)
 | Name | Signature | Returns | Purpose |
 | --- | --- | --- | --- |
 | `EmbeddingModel.from_pretrained` | `(model_dir, *, runtime=None)` | `EmbeddingModel` | Load a local model folder and select the device target |
-| `capabilities` | Read-only property | Mapping | Describes text support, vector width and token budget |
+| `capabilities` | Read-only property | Mapping | Describes text support, vector width and token budget, read from the model package |
 | `encode` | `(texts, *, prompt_name=None, prompt=None)` | `numpy.ndarray` | Encode one string or a list of strings |
+| `encode_with_metadata` | `(texts, *, prompt_name=None, prompt=None)` | `EmbeddingResult` | Encode and return vectors, `prompt_tokens`, and `statistics` |
 | `close` | `()` | `None` | Release the model; safe to call twice |
 
 ## Parameters
@@ -30,14 +31,14 @@ print(scores)
 
 | Parameter | Type | Default | Range / unit | Meaning |
 | --- | --- | --- | --- | --- |
-| `model_dir` | `str` or path-like | Required | Local directory | Folder with the manifest, tokenizer, token embedding table and matching device target |
+| `model_dir` | `str` or path-like | Required | Local directory | Folder with the manifest, Genie configuration, tokenizer, token embedding table and matching device target |
 | `runtime` | `Runtime` or `None` | `None` | A Runtime in this process | By default the model creates and owns its Runtime |
 
 ### `encode`
 
 | Parameter | Type | Default | Range / unit | Meaning |
 | --- | --- | --- | --- | --- |
-| `texts` | `str` or `list[str]` | Required | Nonempty list or one string | Each text has a maximum of 8192 tokens, including the prefix and special tokens. The model reports inputs that exceed the limit. |
+| `texts` | `str` or `list[str]` | Required | Nonempty list or one string | Each text has at most `capabilities["max_input_tokens"]` tokens (8192 for this model), including the prefix and special tokens. The model reports inputs that exceed the limit. |
 | `prompt_name` | `str` or `None` | `None` | `"query"` or `"document"` | Select a named prefix. The document prefix is empty. |
 | `prompt` | `str` or `None` | `None` | Complete prefix | Prepended verbatim. Supply a named or custom prefix at most once. |
 
@@ -49,26 +50,30 @@ With neither prompt option, the text is encoded as supplied. The query option pr
 
 | Input | Shape | Dtype |
 | --- | --- | --- |
-| String | `(1024,)` | `numpy.float32` |
-| List of N strings | `(N, 1024)` | `numpy.float32` |
+| String | `(D,)` | `numpy.float32` |
+| List of N strings | `(N, D)` | `numpy.float32` |
 
-Rows follow input order. The model processes each text independently, selects the last valid token and L2-normalizes its vector. A one-item list keeps the first dimension. Dot products between unit vectors give cosine similarity.
+`D` is `capabilities["dimensions"]` (1024 for this model). Rows follow input order. The model processes each text independently from an empty cache, takes the hidden state of the last token and L2-normalizes it; the shortest context graph that fits the text is used. A one-item list keeps the first dimension. Dot products between unit vectors give cosine similarity.
 
-The read-only `capabilities` mapping has `text=True`, `embedding_dim=1024` and `max_input_tokens=8192`.
+The read-only `capabilities` mapping takes its values from the model package and exposes `inputs=("text",)`, `dimensions` (1024), `max_input_tokens` (8192), `prompts=("query", "document")`, `normalized=True`, `variable_dimensions=False`, `encoding_statistics=True`, and `max_concurrency=1` (as well as v1 aliases `text=True` and `embedding_dim`).
+
+`encode_with_metadata` returns `EmbeddingResult(embeddings, prompt_tokens, statistics)`, where `embeddings` matches `encode()`, `prompt_tokens` is the total token count (including prefix and special tokens), and `statistics` reports `encode_ms`, `total_native_request_ms`, and `prompt_tokens`.
 
 ### Errors
+
+All SDK exceptions subclass the corresponding Python built-in below and carry a read-only `category` (`input`, `busy`, `closed`, `resource`, `authorization`, `backend`, `internal`). Inputs exceeding `max_input_tokens` raise `EmbeddingInputError` (`ValueError` subclass) with `code="context_length_exceeded"`.
 
 | Exception | When |
 | --- | --- |
 | `TypeError` | An input or prompt has an unsupported type |
-| `ValueError` | Empty list, unknown prompt name, conflicting prefix options, invalid tokenizer or manifest, or token budget exceeded |
-| `OSError` | Missing or invalid model resource or device target |
+| `ValueError` | Empty list, unknown prompt name, conflicting prefix options, or token budget exceeded |
+| `OSError` | Missing or invalid model file (`models.json`, `dialog.json`, tokenizer, token table, encoder) or no target for this device |
 | `PermissionError` | Model authorization failed |
-| `RuntimeError` | Model is closed, another process owns it, or there was a backend failure |
+| `RuntimeError` | Model is closed, another process owns it, another call is running on the native model (`EmbeddingBusyError`), or there was a backend failure |
 
 ### Lifecycle
 
-Use `with` or call `close()` explicitly. The caller owns returned arrays and can keep them after closing the model. Calls on a single model are serialized. Load a new model in each process. If `close()` reports a cleanup error, call `close()` again to retry. Encoding stops when closing begins.
+Use `with` or call `close()` explicitly. The caller owns returned arrays and can keep them after closing the model. Calls on a single model are serialized. Load a new model in each process. Encoding stops when closing begins.
 
 ## Advanced
 

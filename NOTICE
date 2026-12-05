@@ -8,7 +8,12 @@ Qwen3-Embedding-0.6B is from the Qwen team and is licensed under Apache 2.0.
 Pandora Runtime is separate software distributed under Apache 2.0.
 Qualcomm QNN runtime terms and notices are in LICENSE.pdf, NOTICE.txt and QNN_NOTICE.txt
 in the bundled qnn248 directory.
-The native SDK statically links OpenSSL and uses JSON for Modern C++.
+The native SDK statically links OpenSSL, JSON for Modern C++, Qualcomm Genie 2.48 (from the
+Qualcomm AI Runtime SDK, with APLUX modifications, under the Qualcomm AI Stack License in
+sdk/lib/qnn248/LICENSE.pdf) and Hugging Face Tokenizers (Apache 2.0) with the Rust crates compiled
+into it; the crate list and their license texts are in LICENSES/Tokenizer-Third-Party-Notices.txt.
+The bundled pandora-openai wheel is distributed under Apache 2.0 with its own LICENSE and NOTICE;
+openai/HTTP_API.md is copied unchanged from it under the same terms.
 See LICENSES/ for the corresponding license and copyright texts.
 
 The retrieval examples include MIRACL topics and relevance judgments under

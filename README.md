@@ -91,12 +91,43 @@ python examples/python/long_document_search.py
 
 See the [Python API](sdk/PYTHON_API.md) and the [examples guide](examples/README.md) for options and sample sources.
 
+## 5. OpenAI API
+
+Call Qwen3-Embedding-0.6B from any OpenAI client. Start the server on the device:
+
+```bash
+bash openai/start.sh
+```
+
+In a second terminal on the device, from the Demo root:
+
+```bash
+source .venv/bin/activate
+pip install -r openai/requirements.txt
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:7861/v1", api_key="local")
+response = client.embeddings.create(
+    model="qwen3-embedding-0.6b",
+    input="How can I cancel inference?",
+    extra_body={"prompt_name": "query"},
+)
+vec = response.data[0].embedding
+print(len(vec), vec[:4])
+```
+
+More in the [OpenAI API guide](openai/README.md): query prompts, batch retrieval examples, curl, and calls from other machines.
+
 ## Documentation
 
 - [Model setup](docs/MODEL_SETUP.md) covers device requirements, targets, download and folder layout.
 - [Python API](sdk/PYTHON_API.md) describes the model interface.
 - [C ABI](docs/C_ABI.md) describes native integration.
 - [Examples](examples/README.md) covers multilingual passage search and long-document search.
+- [OpenAI API guide](openai/README.md) covers the OpenAI Embeddings HTTP server, curl and Python client examples.
 
 ## License
 

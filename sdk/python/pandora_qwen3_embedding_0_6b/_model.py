@@ -1,6 +1,8 @@
 import ctypes
+from dataclasses import dataclass
 import os
 from threading import Lock
+from time import perf_counter
 from types import MappingProxyType
 from warnings import warn
 
@@ -8,7 +10,7 @@ import numpy as np
 from tokenizers import Tokenizer
 
 from . import _native
-from ._resources import resolve_resources
+from ._native import EmbeddingClosedError, EmbeddingInputError, EmbeddingResourceError
 from ._runtime import Runtime
 
 _PROMPTS = {
@@ -18,11 +20,15 @@ _PROMPTS = {
     ),
     "document": "",
 }
-_CAPABILITIES = MappingProxyType({"text": True, "embedding_dim": 1024, "max_input_tokens": 8192})
 
 
-# Keep native ownership reachable if finalization cannot complete cleanup.
-_retained_models = []
+@dataclass(frozen=True)
+class EmbeddingResult:
+    """Encoded unit vectors together with token count and native timing statistics."""
+
+    embeddings: np.ndarray
+    prompt_tokens: int
+    statistics: MappingProxyType
 
 
 class EmbeddingModel:
@@ -40,26 +46,39 @@ class EmbeddingModel:
         model._handle = ctypes.c_void_p()
         model._tokenizer = None
         model._runtime = None
+        model._capabilities = None
         model._owns_runtime = runtime is None
         model._lock = Lock()
         model._pid = os.getpid()
         try:
             model._runtime = Runtime() if runtime is None else runtime
-            graph, tokenizer, embedding = resolve_resources(
-                model_dir, model._runtime.status()["soc_id"],
-            )
-            try:
-                model._tokenizer = Tokenizer.from_file(str(tokenizer))
-            except Exception as exc:
-                raise ValueError(f"Could not load tokenizer: {exc}") from exc
-            model._tokenizer.no_truncation()
-            model._tokenizer.no_padding()
             model._lib = _native.library()
             with model._runtime.borrow_handle() as native_runtime:
                 _native.check(model._lib, model._lib.pandora_embedding_create(
-                    os.fsencode(graph), os.fsencode(embedding), native_runtime,
-                    ctypes.byref(model._handle),
+                    os.fsencode(os.path.abspath(os.path.expanduser(os.fspath(model_dir)))),
+                    native_runtime, ctypes.byref(model._handle),
                 ))
+            info = _native.Info(struct_size=ctypes.sizeof(_native.Info))
+            _native.check(model._lib, model._lib.pandora_embedding_get_info(model._handle, ctypes.byref(info)))
+            try:
+                tokenizer = Tokenizer.from_file(os.fsdecode(info.tokenizer_path))
+            except Exception as exc:
+                raise EmbeddingResourceError(f"Could not load tokenizer: {exc}") from exc
+            tokenizer.no_truncation()
+            tokenizer.no_padding()
+            model._tokenizer = tokenizer
+            model._capabilities = MappingProxyType({
+                "text": True,
+                "inputs": ("text",),
+                "dimensions": info.dimensions,
+                "embedding_dim": info.dimensions,
+                "max_input_tokens": info.max_input_tokens,
+                "prompts": tuple(_PROMPTS),
+                "normalized": True,
+                "variable_dimensions": False,
+                "encoding_statistics": True,
+                "max_concurrency": info.max_concurrency,
+            })
         except BaseException:
             model.close()
             raise
@@ -67,45 +86,59 @@ class EmbeddingModel:
 
     @property
     def capabilities(self):
-        """Read-only description of inputs, vector width and token budget."""
-        return _CAPABILITIES
+        """Read-only description of inputs, vector width and token budget, read from the model package."""
+        return self._capabilities
 
-    def encode(self, texts, *, prompt_name=None, prompt=None):
-        """Return independently owned float32 unit vectors in input order."""
+    def encode_with_metadata(self, texts, *, prompt_name=None, prompt=None):
+        """Encode text(s) and return EmbeddingResult(embeddings, prompt_tokens, statistics)."""
         self._check_process()
         with self._lock:
             if self._tokenizer is None:
-                raise RuntimeError("EmbeddingModel is closed")
+                raise EmbeddingClosedError("EmbeddingModel is closed")
             single = isinstance(texts, str)
             if single:
                 texts = [texts]
             if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
                 raise TypeError("texts must be a string or a list of strings")
             if not texts:
-                raise ValueError("texts must not be an empty list")
+                raise EmbeddingInputError("texts must not be an empty list")
             prefix = _prefix(prompt_name, prompt)
-            limit = self.capabilities["max_input_tokens"]
-            width = self.capabilities["embedding_dim"]
-            result = np.empty(width if single else (len(texts), width), dtype=np.float32)
-            for index, (text, output) in enumerate(zip(texts, result.reshape(-1, width))):
+            limit = self._capabilities["max_input_tokens"]
+            width = self._capabilities["dimensions"]
+            request_started = perf_counter()
+            tokenized = []
+            total_tokens = 0
+            for index, text in enumerate(texts):
                 ids = self._token_ids(text, prefix)
-                if not 0 < len(ids) <= limit:
-                    raise ValueError(f"texts[{index}] uses {len(ids)} tokens; expected 1 to {limit}")
+                if len(ids) == 0:
+                    raise EmbeddingInputError(f"texts[{index}] uses 0 tokens; expected 1 to {limit}")
+                if len(ids) > limit:
+                    raise EmbeddingInputError(
+                        f"texts[{index}] uses {len(ids)} tokens; expected 1 to {limit}",
+                        code="context_length_exceeded",
+                    )
+                tokenized.append(ids)
+                total_tokens += len(ids)
+            result = np.empty(width if single else (len(texts), width), dtype=np.float32)
+            native_ms = 0.0
+            for ids, output in zip(tokenized, result.reshape(-1, width)):
                 tokens = (ctypes.c_uint32 * len(ids))(*ids)
+                t0 = perf_counter()
                 _native.check(self._lib, self._lib.pandora_embedding_encode(
                     self._handle, tokens, len(ids), output.ctypes.data_as(_native._VECTOR_PTR), width,
                 ))
-            return result
+                native_ms += (perf_counter() - t0) * 1000.0
+            total_ms = (perf_counter() - request_started) * 1000.0
+            stats = MappingProxyType({
+                "prompt_tokens": total_tokens,
+                "encode_ms": round(native_ms, 3),
+                "total_native_request_ms": round(total_ms, 3),
+            })
+            return EmbeddingResult(embeddings=result, prompt_tokens=total_tokens, statistics=stats)
 
-    def _count_input_tokens(self, texts, *, prompt_name=None):
-        """Count tokens for the demo's metrics after a successful encode."""
-        self._check_process()
-        with self._lock:
-            if self._tokenizer is None:
-                raise RuntimeError("EmbeddingModel is closed")
-            prefix = _prefix(prompt_name, None)
-            inputs = [texts] if isinstance(texts, str) else texts
-            return sum(len(self._token_ids(text, prefix)) for text in inputs)
+    def encode(self, texts, *, prompt_name=None, prompt=None):
+        """Return independently owned float32 unit vectors in input order."""
+        return self.encode_with_metadata(texts, prompt_name=prompt_name, prompt=prompt).embeddings
 
     def _token_ids(self, text, prefix):
         return self._tokenizer.encode(prefix + text, add_special_tokens=True).ids
@@ -126,7 +159,7 @@ class EmbeddingModel:
 
     def _check_process(self):
         if os.getpid() != self._pid:
-            raise RuntimeError("Load EmbeddingModel again after fork")
+            raise EmbeddingClosedError("Load EmbeddingModel again after fork")
 
     def __enter__(self):
         self._check_process()
@@ -139,15 +172,9 @@ class EmbeddingModel:
         if not hasattr(self, "_pid"):
             return
         try:
-            try:
-                self.close()
-            except RuntimeError:
-                self.close()
+            self.close()
         except (AttributeError, OSError, RuntimeError, ValueError) as exc:
-            if getattr(self, "_handle", None) and self._handle.value:
-                _retained_models.append(self)
             warn(f"EmbeddingModel cleanup failed: {exc}", ResourceWarning, stacklevel=2)
-
 
 def _prefix(name, prompt):
     if name is not None and not isinstance(name, str):
@@ -156,8 +183,8 @@ def _prefix(name, prompt):
         raise TypeError("prompt must be a string or None")
     if name is not None:
         if prompt is not None:
-            raise ValueError("prompt_name and prompt are mutually exclusive")
+            raise EmbeddingInputError("prompt_name and prompt are mutually exclusive")
         if name not in _PROMPTS:
-            raise ValueError(f"Unknown prompt name: {name!r}")
+            raise EmbeddingInputError(f"Unknown prompt name: {name!r}")
         return _PROMPTS[name]
     return "" if prompt is None else prompt

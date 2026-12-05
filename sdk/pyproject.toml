@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pandora-qwen3-embedding-0-6b"
-version = "1.0.0"
+version = "1.1.0"
 description = "Qwen3-Embedding-0.6B text embedding on Qualcomm NPUs"
 requires-python = ">=3.10"
 license-files = ["NOTICE", "LICENSES/*.txt"]

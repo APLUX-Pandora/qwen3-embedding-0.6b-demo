@@ -13,4 +13,6 @@ Open `http://127.0.0.1:7860/` once the console reports that the Demo is listenin
 
 The performance panel shows model load and first query encoding separately. Encoding times cover the SDK call, including tokenization, and exclude request queueing, token counting for display, scoring, network, and browser rendering. Token counts include any query prefix and special tokens. Index timings cover encoding and building the index. They accumulate as you add documents.
 
-Use `--model-dir` to select another downloaded model folder. To connect from another machine on a trusted network, add `--host 0.0.0.0` and open the device's address on the selected port. This Demo has no sign-in. Stop it with `Ctrl+C`.
+The Web Demo calls the local OpenAI Embeddings API (`http://127.0.0.1:7861/v1` by default) instead of importing the model SDK directly. If the API server is already running (for example via `bash openai/start.sh`), `demo/run.sh` reuses it; otherwise it starts a local API server automatically and stops it on `Ctrl+C`.
+
+Use `--api-base` to connect to an existing OpenAI API server, or `--model-dir` to select another downloaded model folder when auto-starting. To connect from another machine on a trusted network, add `--host 0.0.0.0` and open the device's address on the selected port. This Demo has no sign-in. Stop it with `Ctrl+C`.

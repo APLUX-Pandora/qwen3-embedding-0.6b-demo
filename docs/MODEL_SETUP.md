@@ -36,14 +36,17 @@ After the download, `models/` looks like this:
 models/
   models.json
   SHA256SUMS
+  dialog.json
   tokenizer.json
   token_embedding.bin
-  targets/<target-folder>/embedding.bin.aidem
+  targets/<target-folder>/encoder.bin.aidem
 ```
 
 The SDK reads `models.json`, checks that the shared resources and one complete target are present, and reports what is missing. `hf download` verifies each large file's checksum.
 
-That download check applies to freshly downloaded files. The CLI can reuse local files based on download metadata. To verify the tokenizer, token embedding table, and selected target against `SHA256SUMS`, run the following from the Demo root. Change the target to the folder you downloaded.
+`dialog.json` is the Genie configuration of the model; the SDK applies the target's CPU mask and the [Runtime](../sdk/RUNTIME_API.md) settings to it when loading.
+
+That download check applies to freshly downloaded files. The CLI can reuse local files based on download metadata. To verify the shared files and the selected target against `SHA256SUMS`, run the following from the Demo root. Change the target to the folder you downloaded.
 
 ```bash
 (

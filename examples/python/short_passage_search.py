@@ -24,7 +24,7 @@ def search(args, output):
     sample = samples["languages"][args.lang]
     passages = sample["passages"]
     with EmbeddingModel.from_pretrained(args.model_dir) as model:
-        query = model.encode(sample["query"], prompt=samples["query_prefix"])
+        query = model.encode(sample["query"], prompt_name="query")
         documents = model.encode([passage["text"] for passage in passages])
 
     scores = documents @ query
