@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 license-files = ["NOTICE", "LICENSES/*.txt"]
 dependencies = [
     "numpy>=1.23,<3",
-    "pandora-runtime>=1.0.2,<2",
+    "pandora-runtime>=1.2.0,<2",
     "tokenizers>=0.22,<0.23",
 ]
 
