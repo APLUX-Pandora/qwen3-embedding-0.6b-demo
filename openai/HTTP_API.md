@@ -122,7 +122,7 @@ System prompt: `instructions` (or a leading `system`/`developer` item) on the fi
 
 Over the context: 400 `context_length_exceeded`, or with `truncation: auto` the oldest whole turns are left out. An answer that reaches the end of the context ends as `incomplete` / `max_output_tokens`. The Web page never drops or rewrites anything: a full conversation stays readable and asks for a new chat.
 
-The Web page sends the Demo's recommended values (`web.generation`, `web.voice_generation`) with the changes made in its parameters panel: temperature, top_p, top_k, repetition_penalty, presence_penalty, frequency_penalty and seed, as far as the model declares them; an emptied field is not sent. The changes are remembered per model in that browser, for text and voice; in Voice Mode they act on the text part only. Voice Mode has its own limit, `WebConfig(voice_max_tokens=N)` (default none): it limits the text of the reply, and the speech of that text is finished. A `max_output_tokens` limit that is longer than the room is cut to the room (`count_tokens`).
+The Web page sends the Demo's recommended values (`web.generation`, `web.generation_presets`, `web.voice_generation`) with the changes made in its parameters panel: temperature, top_p, top_k, repetition_penalty, presence_penalty, frequency_penalty and seed, as far as the model declares them; an emptied field is not sent. When a Demo supplies optional presets in `WebConfig` (`text_generation`, `audio_generation`, `thinking_generation`, `text_thinking_generation`, `audio_thinking_generation`), the Web page dynamically switches the active preset by session-level input modality (pure text vs. audio vs. image/video in the active context or composer; reset on New Chat / Reset Context) and the Thinking toggle, while keeping any user-edited fields in the parameters panel intact until Reset. The changes are remembered per model in that browser, for text and voice; in Voice Mode they act on the text part only. Voice Mode has its own limit, `WebConfig(voice_max_tokens=N)` (default none): it limits the text of the reply, and the speech of that text is finished. A `max_output_tokens` limit that is longer than the room is cut to the room (`count_tokens`).
 
 Saving: nothing is written to disk unless the request asks for it, with `store: true`, a `conversation`, or a
 `previous_response_id` (chat/completions never saves). A saved conversation keeps its text, media and, when the model
@@ -191,7 +191,7 @@ Input exceeding `capabilities.max_input_tokens` returns 400 `context_length_exce
 
 ## POST /v1/rerank
 
-Exposed only when serving a `RerankerModel` (default Demo port 7862). Only `POST /v1/rerank`, `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/edge_extension/model` and `GET /health` exist; LM and embedding endpoints return 404, and `web` is disallowed. OpenAI has no rerank endpoint: this is the Cohere / Jina format that vLLM, llama.cpp, LiteLLM, Dify and RAGFlow use. Stateless: nothing is written to disk.
+Exposed only when serving a `RerankerModel` (default Demo port 7862). Only `POST /v1/rerank`, `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/edge_extension/model` and `GET /health` exist; LM and embedding endpoints return 404, and `web` is disallowed. OpenAI has no rerank endpoint: this is the Cohere / Jina format that vLLM, LiteLLM, Dify and RAGFlow use. Stateless: nothing is written to disk.
 
 | Field | Required | Mapping |
 | --- | --- | --- |
@@ -220,7 +220,8 @@ Response:
 | --- | --- |
 | `GET /v1/edge_extension/model` | `{"id", "task": "lm"\|"embedding"\|"reranker", "capabilities": {...}, "web": {display name, examples, generation parameters} \| null}` |
 | `GET /v1/edge_extension/conversations` | Conversations of the caller, newest first: `id`, `title`, `updated_at`, `turns` |
-| `GET /v1/edge_extension/conversations/{id}/context` | Context usage: `used_tokens`, `usable_tokens`, `capacity`, `truncations` (turns dropped by `truncation: auto`), `active` |
+| `GET /v1/edge_extension/conversations/{id}/context` | Context usage: `used_tokens`, `usable_tokens`, `capacity`, `system_tokens`, `turn_tokens`, `turns`, `truncations` (turns dropped by `truncation: auto`), `resets`, `reset_after_item_ids`, `active` |
+| `POST /v1/edge_extension/conversations/{id}/reset` | Clear the conversation's model KV cache and model-visible context (`cache.reset()` when live; drops stored KV snapshots) while keeping prior chat items visible in `/v1/conversations/{id}/items` and recording the reset boundary in `reset_after_item_ids`. Next `/v1/responses` starts a fresh first turn (accepting new `instructions`). Returns `409 conversation_busy` while generating |
 | `POST /v1/edge_extension/conversations/{id}/count_tokens` | `{"input", "instructions"?, "modalities"?, "audio"?, "reasoning"?, "tools"?}` as the next turn would send them; generates and saves nothing. `fits`: the input fits the usable context (nothing is reserved for the answer); `fits_alone`: it would fit a new conversation; `input_tokens`, `cached_tokens`, `usable_tokens`, `room_tokens` (the longest possible answer). `counted: false` and `fits: null` when the model has no `token_count` |
 | `POST /v1/edge_extension/apply-template` | `{"model","messages","tools"?}` → `{"prompt": "..."}` when the SDK offers prompt rendering; else 400 `unsupported_parameter` |
 
@@ -234,3 +235,15 @@ Values come from the SDK `statistics` (timed natively by the SDK; prefill tokens
 `GET /health` → `{"status":"ok"|"loading"|"closing","model":"<id>","active":bool,"queue_depth":n,"uptime_seconds":s}`.
 
 Queue and concurrency: aligned with `model.max_concurrency` (default `1`; `K > 1` when the model supports it and the server is started with `--max-concurrency K`). Up to `K` independent requests run concurrently (interleaved streaming); requests targeting the same `conversation` serialize in FIFO order; excess requests wait FIFO (default depth 16, beyond → 429 `queue_full`; wait timeout 300 s → 503 `queue_timeout`). Active conversations share a `K`-slot LRU hot KV pool, transparently spilling to and reloading from disk snapshots beyond `K`. A client that disconnects while waiting leaves the queue.
+
+
+## Video Inputs & `video_options` (v0.8.0)
+
+Models declaring `"video"` in `capabilities.inputs` and a `capabilities.video_preprocessing` schema accept video files via:
+
+- `POST /v1/chat/completions`: `{"type": "file", "file": {"file_id": "file-..."}}` (uploaded through `POST /v1/files`) or `{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,..."}}`.
+- `POST /v1/responses`: `{"type": "input_video", "file_id": "file-..."}`, `{"type": "input_video", "video_url": "data:video/mp4;base64,..."}`, or `{"type": "input_file", "file_id": "file-..."}`.
+
+Optional request field `video_options` (JSON object) is validated against `capabilities.video_preprocessing.supported_options` (or `parameters`) and forwarded to the model SDK (including `count_tokens`). Unsupported keys or video/options requests sent to non-video models (e.g. text-only LMs such as LFM3) return HTTP `400` (`unsupported_parameter` / `unsupported_content`).
+
+When `timings: true` is requested and the SDK reports video preprocessing time, `timings.video_preprocess_ms` is returned alongside `vision_ms`. The Web UI hides video upload and `video_options` controls automatically when the model does not declare video capability, and dynamically renders only the supported `video_options` fields declared by the active model.

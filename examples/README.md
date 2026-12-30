@@ -4,9 +4,11 @@
 
 | Example | What it shows |
 | --- | --- |
-| [python/short_passage_search.py](python/short_passage_search.py) | Rank ten labeled MIRACL passages for a query in one of six languages. |
-| [python/long_document_search.py](python/long_document_search.py) | Rank three MLDR document excerpts and show the encoded input length and time. |
-| [python/rag_index.py](python/rag_index.py) | Build a persistent local RAG vector index (`vectors.npy` + `chunks.json`) and reload it on subsequent queries without re-encoding documents. |
+| [python/short_passage_search.py](python/short_passage_search.py) | Rank multilingual MIRACL short passages (`--lang zh\|en\|ja\|ko\|fr\|es`) |
+| [python/long_document_search.py](python/long_document_search.py) | Rank long MLDR documents up to 8192 tokens |
+| [python/rag_index.py](python/rag_index.py) | Chunk bilingual docs in `examples/assets/knowledge/`, persist `vectors.npy` + `chunks.json` to `run/rag_index/`, and reload on subsequent queries without re-encoding |
+
+Shared helper: [python/_output.py](python/_output.py) routes native diagnostics to stderr so stdout stays clean.
 
 ## Before you run
 
@@ -14,89 +16,78 @@ Complete [Install](../README.md#1-install) and [Get the model](../README.md#2-ge
 
 ## Python examples
 
-All three examples use the SDK to encode a query with the Qwen instruction prefix and documents as plain text. They rank the results by cosine similarity, calculated as a dot product of unit vectors.
-
 ### short_passage_search.py
 
-Each language has one query and ten judged passages. The output shows the passage ID, score, original text and a marker for each labeled positive.
-
 ```bash
-python examples/python/short_passage_search.py
-python examples/python/short_passage_search.py --lang zh
+python examples/python/short_passage_search.py --lang en
 ```
-
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--lang` | `en` | Choose `zh`, `en`, `ja`, `ko`, `fr` or `es`. |
-| `--model-dir` | `models` | Local model folder. |
-
-Output (first result, excerpted):
 
 ```text
 Query (en): When did Philip Melanchthon die?
- 1. 39209#0  score=0.6918 [labeled positive]
-Philip Melanchthon (born Philipp Schwartzerdt; 16 February 1497 – 19 April 1560) was a German Lutheran reformer, collaborator with Martin Luther, the first…
+ 1. 39209#0  score=0.6048 [labeled positive]
+Philip Melanchthon (born Philipp Schwartzerdt; 16 February 1497 – 19 April 1560) was a German Lutheran reformer, collaborator with Martin Luther, the first systematic theologian of the Protestant Reformation, intellectual leader of the Lutheran Reformation, and an influential designer of educational systems. He stands next to Luther and John Calvin as a reformer, theologian, and molder of Protestantism. After Luther himself, he is the primary founder of Lutheranism.
+ 2. 39209#31  score=0.5695
+Both were aware of their mutual position and they thought of it as a divine necessity of their common calling. ...
 ```
 
 ### long_document_search.py
-
-The example ranks three document excerpts. Input counts and encode times are reported by the SDK via `encode_with_metadata()` and include any special tokens. The SDK accepts up to 8192 input tokens per text.
 
 ```bash
 python examples/python/long_document_search.py
 ```
 
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--model-dir` | `models` | Local model folder. |
-
-Output (excerpt):
-
 ```text
 Query: How many general-purpose data registers does the CPU have in the 68000 family?
 Input limit: 8192 tokens per text
-1. doc-en-3800  Motorola 68000  score=0.5989  tokens=8166  encode=3041.8 ms
-2. doc-en-9697  ASCII art  score=0.2577  tokens=5585  encode=1788.2 ms
-3. doc-en-7486  Computational chemistry  score=0.2287  tokens=4696  encode=1373.2 ms
+1. doc-en-3800  Motorola 68000  score=0.6003  tokens=8166  3023.4 ms
+2. doc-en-9697  ASCII art  score=0.2751  tokens=5585  1795.2 ms
+3. doc-en-7486  Computational chemistry  score=0.2352  tokens=4696  1432.3 ms
 ```
 
 ### rag_index.py
 
-Demonstrates offline RAG index persistence using only `numpy` and JSON (no extra vector database dependencies). The first run encodes the sample passages and writes `vectors.npy` and `chunks.json` under `run/rag_index/`. Subsequent runs load the index from disk in under 1 ms and encode only the query.
+First run builds and persists the index from `examples/assets/knowledge/` (`.md` and `.txt` files in English and Chinese):
 
 ```bash
-python examples/python/rag_index.py            # build index on first run and query
-python examples/python/rag_index.py            # reload saved index (0 docs re-encoded)
-python examples/python/rag_index.py --rebuild  # force rebuild
-```
-
-| Option | Default | Purpose |
-| --- | --- | --- |
-| `--model-dir` | `models` | Local model folder. |
-| `--index-dir` | `run/rag_index` | Folder for `vectors.npy` and `chunks.json`. |
-| `--query` | Sample question | Custom query text. |
-| `--rebuild` | Off | Re-encode documents even when an index exists. |
-| `--top-k` | `5` | Number of ranked chunks to print. |
-
-Output (first run builds the index; second run reloads from disk):
-
-```text
-Index built: 10 chunks -> run/rag_index (shape=(10, 1024), encode=381.1 ms)
-Query: When did Philip Melanchthon die? (encode=21.3 ms)
- 1. 39209#0  score=0.6918  Philip Melanchthon (born Philipp Schwartzerdt; 16 February 1497 – 19 April 1560) was a German Lutheran reformer, collaborator with Martin Lu...
- 2. 39209#31  score=0.6253  Both were aware of their mutual position and they thought of it as a divine necessity of their common calling. Melanchthon wrote in 1520, "I...
+python examples/python/rag_index.py
 ```
 
 ```text
-Index loaded from disk: 10 chunks from run/rag_index (0 docs re-encoded, load=0.4 ms)
-Query: When did Philip Melanchthon die? (encode=22.6 ms)
- 1. 39209#0  score=0.6918  Philip Melanchthon (born Philipp Schwartzerdt; 16 February 1497 – 19 April 1560) was a German Lutheran reformer, collaborator with Martin Lu...
+Index built: 11 chunks -> run/rag_index (shape=(11, 1024), tokens=443, encode=241.9 ms)
+
+Query: Why does cosine similarity reduce to a dot product for unit vectors?  (encode=20.2 ms)
+  1. rag_architecture.txt#1  score=0.6542  Because every stored vector and query vector has unit length, cosine similarity reduces to
+  2. local_knowledge_guide.md#2  score=0.4469  为了在二次运行检索时避免重复编码文档，首次建库会把归一化后的 float32 向量落盘到 vectors.npy，把模型标识、向量维度和分块文本保存到 chunks.json；再次
+  3. device_maintenance.txt#1  score=0.3660  排查本地服务连通性时，可先访问健康检查接口确认服务已就绪，再通过 curl 或 Python 客户端发送单条测试查询，检查返回向量维度、词元计数与耗时统计是否正常。
+
+Query: 二次运行检索时如何避免重复编码文档？  (encode=21.9 ms)
+  1. local_knowledge_guide.md#2  score=0.6303  为了在二次运行检索时避免重复编码文档，首次建库会把归一化后的 float32 向量落盘到 vectors.npy，把模型标识、向量维度和分块文本保存到 chunks.json；再次
+  2. rag_architecture.txt#0  score=0.4892  Retrieval-Augmented Generation (RAG) splits reference documents into focused passages, enc
+  3. rag_architecture.txt#2  score=0.4251  For long technical documents, splitting by paragraphs first preserves semantic boundaries;
+```
+
+Running it a second time verifies `model_id` and `dimensions` and reloads the index from disk with 0 documents re-encoded (pass `--rebuild` to regenerate, or pass a custom query string as a positional argument):
+
+```bash
+python examples/python/rag_index.py
+```
+
+```text
+Index loaded from disk: 11 chunks from run/rag_index (0 documents re-encoded, load=0.55 ms)
+
+Query: Why does cosine similarity reduce to a dot product for unit vectors?  (encode=25.2 ms)
+  1. rag_architecture.txt#1  score=0.6542  Because every stored vector and query vector has unit length, cosine similarity reduces to
+  2. local_knowledge_guide.md#2  score=0.4469  为了在二次运行检索时避免重复编码文档，首次建库会把归一化后的 float32 向量落盘到 vectors.npy，把模型标识、向量维度和分块文本保存到 chunks.json；再次
+  3. device_maintenance.txt#1  score=0.3660  排查本地服务连通性时，可先访问健康检查接口确认服务已就绪，再通过 curl 或 Python 客户端发送单条测试查询，检查返回向量维度、词元计数与耗时统计是否正常。
+
+Query: 二次运行检索时如何避免重复编码文档？  (encode=23.3 ms)
+  1. local_knowledge_guide.md#2  score=0.6303  为了在二次运行检索时避免重复编码文档，首次建库会把归一化后的 float32 向量落盘到 vectors.npy，把模型标识、向量维度和分块文本保存到 chunks.json；再次
+  2. rag_architecture.txt#0  score=0.4892  Retrieval-Augmented Generation (RAG) splits reference documents into focused passages, enc
+  3. rag_architecture.txt#2  score=0.4251  For long technical documents, splitting by paragraphs first preserves semantic boundaries;
 ```
 
 ## Reference
 
-- The queries and relevance judgments in [the short-passage samples](data/short_passages.json) come from the [MIRACL project](https://arxiv.org/abs/2210.09984), [topics and qrels](https://huggingface.co/datasets/miracl/miracl), under [Apache 2.0](../LICENSES/Apache-2.0.txt). Passage text comes from the [MIRACL corpus](https://huggingface.co/datasets/miracl/miracl-corpus). The text is by the linked Wikipedia article contributors and is shared under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Each record links to the article and its contribution history. MIRACL extracted the plain-text passages from the original articles.
-- The query and document IDs in [the long-document samples](data/long_documents.json) come from [MLDR](https://huggingface.co/datasets/Shitao/MLDR) by Jianlv Chen, Shitao Xiao, Peitian Zhang, Kun Luo, Defu Lian and Zheng Liu. The dataset specifies the [MIT License](https://opensource.org/license/mit). The document excerpts are adapted from the English Wikipedia articles by their respective contributors under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). MLDR extracted the plain text. This example selects consecutive sections and trims trailing whitespace.
-  - [ASCII art](https://en.wikipedia.org/wiki/ASCII_art)
-  - [Motorola 68000](https://en.wikipedia.org/wiki/Motorola_68000)
-  - [Computational chemistry](https://en.wikipedia.org/wiki/Computational_chemistry)
+- `data/short_passages.json`: MIRACL dev queries and relevance judgments (Apache-2.0, [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt)) with Wikipedia passage text (CC BY-SA 3.0).
+- `data/long_documents.json` and `data/*.txt`: MLDR queries and document IDs (MIT, [LICENSES/MIT-MLDR.txt](../LICENSES/MIT-MLDR.txt)) with Wikipedia excerpts (CC BY-SA 4.0).
+- `assets/knowledge/`: APLUX-authored bilingual sample documents (Apache-2.0).

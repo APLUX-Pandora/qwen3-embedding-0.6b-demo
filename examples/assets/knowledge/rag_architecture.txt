@@ -1,0 +1,5 @@
+Retrieval-Augmented Generation (RAG) splits reference documents into focused passages, encodes each passage into an L2-normalized vector, and stores the vectors alongside chunk metadata.
+
+Because every stored vector and query vector has unit length, cosine similarity reduces to a single dot product (vectors @ query). Sorting by descending inner product yields the most relevant chunks with NumPy alone.
+
+For long technical documents, splitting by paragraphs first preserves semantic boundaries; if a single paragraph is still long, sliding-window chunking with a small overlap prevents key facts near boundaries from being cut in half.

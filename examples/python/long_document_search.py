@@ -6,11 +6,12 @@ from _output import result_stream
 from pandora_qwen3_embedding_0_6b import EmbeddingModel
 
 SAMPLES = Path(__file__).resolve().parents[1] / "data"
+DEFAULT_MODEL_FILE = Path("models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Rank long MLDR documents.")
-    parser.add_argument("--model-dir", type=Path, default=Path("models"))
+    parser.add_argument("--model-file", type=Path, default=DEFAULT_MODEL_FILE)
     args = parser.parse_args()
     with result_stream() as output:
         search(args, output)
@@ -18,10 +19,9 @@ def main():
 
 def search(args, output):
     sample = json.loads((SAMPLES / "long_documents.json").read_text(encoding="utf-8"))
-    model_dir = args.model_dir.expanduser()
 
     ranked = []
-    with EmbeddingModel.from_pretrained(model_dir) as model:
+    with EmbeddingModel.from_pretrained(args.model_file) as model:
         limit = model.capabilities["max_input_tokens"]
         query = model.encode(sample["query"], prompt_name="query")
         for document in sample["documents"]:
@@ -40,7 +40,7 @@ def search(args, output):
     ):
         print(
             f"{rank}. {document['document_id']}  {document['title']}"
-            f"  score={score:.4f}  tokens={input_tokens}  encode={elapsed_ms:.1f} ms",
+            f"  score={score:.4f}  tokens={input_tokens}  {elapsed_ms:.1f} ms",
             file=output,
         )
 

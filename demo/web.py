@@ -91,9 +91,19 @@ def _model_capabilities(api_base, api_key):
     return info["id"], info["capabilities"]
 
 
+_DEFAULT_PNPU_MODEL = Path("models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu")
+
+
 @contextmanager
-def _ensure_api_server(api_base, model_dir, timeout=120.0):
-    """Reuse an already-running OpenAI API server, or start local openai/serve.py and stop it on exit."""
+def _ensure_api_server(
+    api_base,
+    *,
+    model_file=None,
+    async_init=None,
+    load_threads=None,
+    timeout=120.0,
+):
+    """Reuse an already-running OpenAI API server, or start local openai/start.sh and stop it on exit."""
     origin, parsed = _origin(api_base)
     started = perf_counter()
     if _health_ok(origin):
@@ -103,14 +113,21 @@ def _ensure_api_server(api_base, model_dir, timeout=120.0):
     if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise RuntimeError(f"OpenAI API server at {api_base} is not reachable.")
 
-    serve_py = Path(__file__).resolve().parents[1] / "openai" / "serve.py"
+    start_sh = Path(__file__).resolve().parents[1] / "openai" / "start.sh"
     port = parsed.port or 7861
+    mf = model_file if model_file is not None else _DEFAULT_PNPU_MODEL
     cmd = [
-        sys.executable, str(serve_py),
+        "sh", str(start_sh),
         "--host", "127.0.0.1",
         "--port", str(port),
-        "--model-dir", str(model_dir),
+        "--model-file", str(mf),
     ]
+    if async_init is False:
+        cmd.append("--no-async-init")
+    elif async_init is True:
+        cmd.append("--async-init")
+    if load_threads is not None:
+        cmd.extend(["--load-threads", str(load_threads)])
     proc = subprocess.Popen(cmd)
     try:
         deadline = time.monotonic() + timeout
@@ -344,7 +361,12 @@ def main():
     parser = argparse.ArgumentParser(description="Run the Qwen3 Embedding Web Demo (via OpenAI API).")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=7860)
-    parser.add_argument("--model-dir", type=Path, default=Path("models"))
+    parser.add_argument("--model-file", type=Path, default=None,
+                        help=f"path to encrypted .pnpu model file (default: {_DEFAULT_PNPU_MODEL})")
+    parser.add_argument("--load-threads", type=int, default=None, help="PNPU loading threads")
+    async_group = parser.add_mutually_exclusive_group()
+    async_group.add_argument("--async-init", dest="async_init", action="store_true", default=None)
+    async_group.add_argument("--no-async-init", dest="async_init", action="store_false")
     parser.add_argument("--api-base", default=os.environ.get("OPENAI_BASE_URL", _DEFAULT_API_BASE),
                         help=f"OpenAI API base URL (default: {_DEFAULT_API_BASE})")
     parser.add_argument("--api-key", default=os.environ.get("OPENAI_API_KEY", "local"))
@@ -352,7 +374,14 @@ def main():
     args = parser.parse_args()
 
     with ExitStack() as stack:
-        load_s = stack.enter_context(_ensure_api_server(args.api_base, args.model_dir))
+        load_s = stack.enter_context(
+            _ensure_api_server(
+                args.api_base,
+                model_file=args.model_file,
+                async_init=args.async_init,
+                load_threads=args.load_threads,
+            )
+        )
         served_id, capabilities = _model_capabilities(args.api_base, args.api_key)
         client = OpenAI(base_url=args.api_base, api_key=args.api_key)
         demo = Demo(client, args.model_id or served_id, capabilities, load_s)

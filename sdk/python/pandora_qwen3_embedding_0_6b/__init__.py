@@ -1,4 +1,4 @@
-"""Qwen3-Embedding-0.6B inference and shared hardware settings."""
+"""Qwen3-Embedding-0.6B text embedding on PNPU and shared hardware settings."""
 
 from ._model import EmbeddingModel, EmbeddingResult
 from ._native import (
@@ -9,10 +9,12 @@ from ._native import (
     EmbeddingInputError,
     EmbeddingInternalError,
     EmbeddingResourceError,
+    EmbeddingUnsupportedFeatureError,
+    UnsupportedFeatureError,
 )
-from ._runtime import CpuOptions, QnnOptions, Runtime, RuntimeNativeError
+from ._runtime import CpuOptions, PnpuOptions, Runtime, RuntimeNativeError
 
-__version__ = "1.1.0"
+__version__ = "2.0.0"
 __all__ = [
     "CpuOptions",
     "EmbeddingAuthorizationError",
@@ -24,7 +26,9 @@ __all__ = [
     "EmbeddingModel",
     "EmbeddingResourceError",
     "EmbeddingResult",
-    "QnnOptions",
+    "EmbeddingUnsupportedFeatureError",
+    "PnpuOptions",
     "Runtime",
     "RuntimeNativeError",
+    "UnsupportedFeatureError",
 ]

@@ -1,18 +1,29 @@
 # Web Demo
 
-Complete [Install](../README.md#1-install) and [Get the model](../README.md#2-get-the-model). From the Demo root in the activated environment, run:
+Interactive browser UI for comparing sentence similarity and running cross-lingual semantic document search. The Web Demo connects to the local OpenAI Embeddings API (`openai/start.sh`, default port `7861`), reusing a running server or starting and stopping it automatically.
+
+## Start
+
+From the Demo root, in the activated `.venv`:
 
 ```bash
-bash demo/run.sh --port 7860
+bash demo/run.sh --model-file models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu --port 7860
 ```
 
-Open `http://127.0.0.1:7860/` once the console reports that the Demo is listening. The status bar shows the device chip and model readiness.
+Open `http://<device-ip>:7860/` in your browser.
 
-- **Sentence similarity** opens first. Enter two sentences or select an example to fill both fields. Select **Compute similarity** to see cosine similarity on a scale from −1 to 1 and the encoding time. A higher score usually means the sentences are closer in meaning.
-- **Document search** starts with a bilingual sample library. Expand a title to read the full text. Paste one document or upload one UTF-8 `.txt` file (up to 128 KiB), then select **Add and index**. Each input must fit the model's 8,192-token limit. The library holds up to 200 documents. Additions are shared by visitors to this instance and reset when the server restarts. Search results show up to ten ranked titles, excerpts, and scores. Try **Chinese query, English result** and **Paraphrased query** to find the same English document using two Chinese questions.
+## Options
 
-The performance panel shows model load and first query encoding separately. Encoding times cover the SDK call, including tokenization, and exclude request queueing, token counting for display, scoring, network, and browser rendering. Token counts include any query prefix and special tokens. Index timings cover encoding and building the index. They accumulate as you add documents.
+| Option | Default | Description |
+| --- | --- | --- |
+| `--model-file` | `models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu` | Encrypted `.pnpu` model file used when auto-starting the local API server |
+| `--host` | `127.0.0.1` | Web UI listen address |
+| `--port` | `7860` | Web UI listen port |
+| `--api-base` | `http://127.0.0.1:7861/v1` | OpenAI Embeddings API base URL |
+| `--api-key` | `local` | API key for the Embeddings server |
+| `--load-threads` | `3` | Parallel PNPU initialization thread count |
+| `--async-init` / `--no-async-init` | `--async-init` | Enable or disable parallel PNPU initialization |
 
-The Web Demo calls the local OpenAI Embeddings API (`http://127.0.0.1:7861/v1` by default) instead of importing the model SDK directly. If the API server is already running (for example via `bash openai/start.sh`), `demo/run.sh` reuses it; otherwise it starts a local API server automatically and stops it on `Ctrl+C`.
+## Stop
 
-Use `--api-base` to connect to an existing OpenAI API server, or `--model-dir` to select another downloaded model folder when auto-starting. To connect from another machine on a trusted network, add `--host 0.0.0.0` and open the device's address on the selected port. This Demo has no sign-in. Stop it with `Ctrl+C`.
+Press `Ctrl+C` in the terminal. If the Web Demo started the local API server, it stops that server automatically on exit.

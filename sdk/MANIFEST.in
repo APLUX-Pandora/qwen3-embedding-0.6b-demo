@@ -1,5 +1,6 @@
 recursive-include include *.h
 recursive-include lib *
+recursive-include lib/pnpu *.so
 recursive-include wheels pandora_runtime-*.whl
 include README.md PYTHON_API.md RUNTIME_API.md SHA256SUMS
 include NOTICE

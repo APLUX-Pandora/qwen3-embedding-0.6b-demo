@@ -1,6 +1,6 @@
 # OpenAI API
 
-Encode queries and documents with Qwen3-Embedding-0.6B from any OpenAI client.
+Encode queries and documents with Qwen3-Embedding-0.6B from any OpenAI client on PNPU.
 This server exposes the OpenAI Embeddings API only (`POST /v1/embeddings`); the Web Demo in `demo/` connects to it over HTTP.
 
 ## Quick start
@@ -8,7 +8,7 @@ This server exposes the OpenAI Embeddings API only (`POST /v1/embeddings`); the 
 On the device, from the Demo root, after [Install](../README.md#1-install) and [Get the model](../README.md#2-get-the-model):
 
 ```bash
-bash openai/start.sh
+sh openai/start.sh --model-file models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu
 ```
 
 Leave it running (default port `7861`, separate from LM demos on `7860`). In a second terminal on the device, enter the Demo root, activate the environment and call it with curl:
@@ -16,43 +16,56 @@ Leave it running (default port `7861`, separate from LM demos on `7860`). In a s
 ```bash
 cd qwen3-embedding-0.6b-demo
 source .venv/bin/activate
-bash openai/examples/curl/embed.sh
+sh openai/examples/curl/embed.sh
 ```
 
 ```text
 model: qwen3-embedding-0.6b
 dim:   1024
-head:  [0.020812, 0.042777, -0.00633, -0.071345]
+head:  [0.032438, 0.028546, -0.006916, -0.074364]
 usage: {'prompt_tokens': 26, 'total_tokens': 26}
-timings: {'source': 'native', 'queue_ms': 0.0, 'encode_ms': 33.3, 'prompt_tokens': 26, 'tokens_per_second': 780.1, 'total_ms': 34.8, 'http_overhead_ms': 0.5}
+timings: {'source': 'native', 'queue_ms': 0.0, 'encode_ms': 26.4, 'prompt_tokens': 26, 'tokens_per_second': 986.7, 'total_ms': 27.2, 'http_overhead_ms': 0.7}
 ```
 
-Or with the OpenAI Python client:
+Or with the OpenAI Python client (already installed by `requirements.txt` in `.venv`):
 
 ```bash
-pip install -r openai/requirements.txt
-python openai/examples/python/long_document_search.py
+python openai/examples/python/short_passage_search.py
 ```
 
 ```text
-Query: How many general-purpose data registers does the CPU have in the 68000 family?
-Input limit: 8192 tokens per text
-1. doc-en-3800  Motorola 68000  score=0.5989  tokens=8166  encode=2792.0 ms
-2. doc-en-9697  ASCII art  score=0.2577  tokens=5585  encode=1658.6 ms
-3. doc-en-7486  Computational chemistry  score=0.2287  tokens=4696  encode=1254.7 ms
+Query (en): When did Philip Melanchthon die?
+ 1. 39209#0  score=0.6048 [labeled positive]
+Philip Melanchthon (born Philipp Schwartzerdt; 16 February 1497 – 19 April 1560) was a German Lutheran reformer, collaborator with Martin Luther, the first systematic theologian of the Protestant Reformation, intellectual leader of the Lutheran Reformation, and an influential designer of educational systems. He stands next to Luther and John Calvin as a reformer, theologian, and molder of Protestantism. After Luther himself, he is the primary founder of Lutheranism.
+ 2. 39209#31  score=0.5695
+...
 ```
+
+## Server options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--model-file` | required | Path to the encrypted `.pnpu` model file |
+| `--load-threads` | `3` | Parallel PNPU initialization thread count |
+| `--async-init` / `--no-async-init` | `--async-init` | Enable or disable parallel PNPU initialization |
+| `--host` | `0.0.0.0` | Listen address (`127.0.0.1` for local only) |
+| `--port` | `7861` | Listen port |
+| `--api-key-file` | none | File containing the API key required for remote callers |
+| `--tls-cert` | none | Path to a custom TLS certificate file |
+| `--tls-key` | none | Path to the matching TLS private key file |
+| `--store-dir` | `run` | Directory for runtime state and auto-generated TLS files |
 
 ## Examples
 
 Each Python example sends the same query and documents as the [SDK example](../examples/README.md) of the same name.
-Run them the same way as `long_document_search.py`.
+Run them the same way as `short_passage_search.py`.
 
 | Example | What it does |
 | --- | --- |
-| [python/short_passage_search.py](examples/python/short_passage_search.py) | Multilingual MIRACL passage search (`--lang zh\|en\|ja\|ko\|fr\|es`) |
-| [python/long_document_search.py](examples/python/long_document_search.py) | Long MLDR document search up to 8,192 tokens |
-| [python/rag_index.py](examples/python/rag_index.py) | Build a persistent local RAG vector index (`vectors.npy` + `chunks.json`) and reload it on subsequent queries |
-| [curl/embed.sh](examples/curl/embed.sh) | Encode a query with curl and print vector dimension, head values, usage and timings |
+| [python/short_passage_search.py](examples/python/short_passage_search.py) | Rank multilingual MIRACL short passages (`--lang zh\|en\|ja\|ko\|fr\|es`) |
+| [python/long_document_search.py](examples/python/long_document_search.py) | Rank full-length MLDR documents up to 8192 tokens |
+| [python/rag_index.py](examples/python/rag_index.py) | Build a persistent bilingual RAG vector index (`vectors.npy` + `chunks.json`) from `examples/assets/knowledge/` and reload it on subsequent queries |
+| [curl/embed.sh](examples/curl/embed.sh) | Encode a query with curl |
 
 ## Build a RAG index (FAISS / RAG frameworks)
 
@@ -63,25 +76,18 @@ import faiss, numpy as np
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:7861/v1", api_key="local")
-docs = ["Click Stop to cancel inference.", "Model files are stored locally."]
-vecs = np.asarray(
-    [r.embedding for r in client.embeddings.create(model="qwen3-embedding-0.6b", input=docs).data],
-    dtype=np.float32,
-)
+docs = ["<chunk 1>", "<chunk 2>"]
+vecs = np.asarray([r.embedding for r in client.embeddings.create(model="qwen3-embedding-0.6b", input=docs).data], dtype=np.float32)
 
-index = faiss.IndexFlatIP(1024)
+index = faiss.IndexFlatIP(vecs.shape[1])
 index.add(vecs)
 faiss.write_index(index, "rag.index")
 
-q = np.asarray(
-    [client.embeddings.create(model="qwen3-embedding-0.6b", input="How can I cancel inference?",
-                              extra_body={"prompt_name": "query"}).data[0].embedding],
-    dtype=np.float32,
-)
-scores, ids = index.search(q, k=2)
+q = np.asarray([client.embeddings.create(model="qwen3-embedding-0.6b", input="<query>", extra_body={"prompt_name": "query"}).data[0].embedding], dtype=np.float32)
+scores, ids = index.search(q, k=3)
 ```
 
-For **Dify / RAGFlow / LangChain / LlamaIndex** on another machine, start the server with an API key as in [Call it from another machine](#call-it-from-another-machine), then configure an OpenAI-compatible embedding provider with `base_url=https://<device-ip>:7861/v1`, that API key and `model=qwen3-embedding-0.6b`, and trust the device certificate `run/tls/cert.pem` (for example with `SSL_CERT_FILE`). Remote calls over plain HTTP are rejected with `403 https_required`.
+For **Dify / RAGFlow / LangChain / LlamaIndex**, configure an OpenAI-compatible embedding provider with `base_url=http://<device-ip>:7861/v1` and `model=qwen3-embedding-0.6b`.
 
 ## Query prompts
 
@@ -98,7 +104,7 @@ query = client.embeddings.create(
 )
 docs = client.embeddings.create(
     model="qwen3-embedding-0.6b",
-    input=["Click Stop to cancel inference.", "Model files are stored locally."],
+    input=["Click Stop to cancel generation.", "Model files stay on device."],
 )
 ```
 
@@ -107,21 +113,21 @@ docs = client.embeddings.create(
 Start the server with an API key of your choice in a file:
 
 ```bash
-bash openai/start.sh --api-key-file <key-file>
+sh openai/start.sh --model-file models/targets/pnpu/Qwen3-Embedding-0.6B-Q8_0.pnpu --api-key-file <key-file>
 ```
 
-Copy `run/tls/cert.pem` from the device to the other machine, then run any example there:
+On the remote client machine, install the OpenAI client (`pip install -r openai/requirements.txt`), copy `run/tls/cert.pem` from the device, then run any example:
 
 ```bash
 export SSL_CERT_FILE=<path-to>/cert.pem
 export OPENAI_BASE_URL=https://<device-ip>:7861/v1
 export OPENAI_API_KEY=<your-key>
-python openai/examples/python/short_passage_search.py --lang en
+python openai/examples/python/short_passage_search.py
 ```
 
 ## Limits
 
-- 1,024-dimensional L2-normalized float32 vectors, up to 8,192 tokens per text (including prefix and special tokens). `dimensions` truncation is not supported (`400 unsupported_parameter`).
+- 1024-dimensional unit vectors, up to 8192 input tokens per text (including prompt prefix and special tokens); `dimensions` truncation is not supported. Unsupported parameters are rejected with `unsupported_parameter`.
 - Stateless: requests are not saved to disk. LM endpoints (`/v1/chat/completions`, `/v1/responses`, `/v1/conversations`) return 404.
 - One request at a time; up to 16 wait in order for 300 s.
 
